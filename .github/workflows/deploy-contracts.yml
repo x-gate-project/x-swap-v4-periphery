@@ -3,14 +3,19 @@ run-name: Deploy contracts to ${{ inputs.environment }} environment by @${{ gith
 
 # Deploys the Uniswap v4 periphery (PositionDescriptor, PositionManager, V4Quoter, StateView)
 # to Japan Open Chain, against a PoolManager deployed by x-swap-v4-core.
-# Environments: test = JOC testnet (10081), stage / prod = JOC mainnet (81).
-# Secrets per environment: PRIVATE_KEY, JSON_RPC_URL.
+# Environments:
+#   test         = JOC sandbox (chain 1337). JOC testnet 10081 runs Geth 1.11.6 without Cancun
+#                  opcodes (x-gate-project/x-swap-ui-v2#114); the sandbox runs Geth 1.16.8 with them.
+#                  The sandbox has the CREATE2 deployer, Permit2 and WJOCT that this deploy needs.
+#   stage / prod = JOC mainnet (81).
+# Secrets per environment: PRIVATE_KEY, and JSON_RPC_URL for stage / prod. test uses the public
+# sandbox RPC below.
 
 on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Select deployment environment'
+        description: "Select deployment environment"
         required: true
         default: test
         type: choice
@@ -19,7 +24,7 @@ on:
           - stage
           - prod
       poolManager:
-        description: 'v4 PoolManager address (from the x-swap-v4-core deploy)'
+        description: "v4 PoolManager address (from the x-swap-v4-core deploy)"
         required: true
         type: string
 
@@ -32,12 +37,12 @@ jobs:
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     env:
-      RPC_URL: ${{ secrets.JSON_RPC_URL }}
+      RPC_URL: ${{ inputs.environment == 'test' && 'https://rpc-1.sandbox1.japanopenchain.org:8545/' || secrets.JSON_RPC_URL }}
       DEPLOY_ENV: ${{ inputs.environment }}
       POOL_MANAGER: ${{ inputs.poolManager }}
-      PERMIT2: '0x000000000022D473030F116dDEE9F6B43aC78BA3'
-      UNSUBSCRIBE_GAS_LIMIT: '300000'
-      NATIVE_CURRENCY_LABEL: 'JOC'
+      PERMIT2: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+      UNSUBSCRIBE_GAS_LIMIT: "300000"
+      NATIVE_CURRENCY_LABEL: "JOC"
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -52,9 +57,11 @@ jobs:
       - name: Select chain parameters
         run: |
           case "$DEPLOY_ENV" in
+            # 1337 is also the Hardhat/Anvil local default; the RPC URL above pins the sandbox.
+            # WJOCT on the sandbox: same bytecode as the JOC testnet WJOC, deployed with CREATE2 (salt 0).
             test)
-              echo "EXPECTED_CHAIN_ID=10081" >> "$GITHUB_ENV"
-              echo "WRAPPED_NATIVE=0x8B85219c0767Ce4FA5ae5944d71aB4a3De27090d" >> "$GITHUB_ENV"
+              echo "EXPECTED_CHAIN_ID=1337" >> "$GITHUB_ENV"
+              echo "WRAPPED_NATIVE=0x2d29009657e6e83581aA23d6d4D8D37Fa4c053CD" >> "$GITHUB_ENV"
               ;;
             stage|prod)
               echo "EXPECTED_CHAIN_ID=81" >> "$GITHUB_ENV"
@@ -71,7 +78,7 @@ jobs:
         run: |
           chain_id=$(cast chain-id --rpc-url "$RPC_URL")
           if [ "$chain_id" != "$EXPECTED_CHAIN_ID" ]; then
-            echo "::error::JSON_RPC_URL points at chain $chain_id, expected $EXPECTED_CHAIN_ID for $DEPLOY_ENV"
+            echo "::error::RPC points at chain $chain_id, expected $EXPECTED_CHAIN_ID for $DEPLOY_ENV"
             exit 1
           fi
           # Uniswap v4 needs transient storage (EIP-1153). This init code runs
@@ -93,9 +100,14 @@ jobs:
         env:
           PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
         run: |
+          # forge estimates the tip from eth_feeHistory, which falls to 1 wei on chains with empty
+          # blocks (the sandbox), and the sealer never includes such txs. Use the node's suggestion.
+          priority_fee=$(cast to-dec "$(cast rpc --rpc-url "$RPC_URL" eth_maxPriorityFeePerGas | tr -d '"')")
+          echo "Priority fee: $priority_fee wei"
           forge script script/DeployPeriphery.s.sol:DeployPeriphery \
             --rpc-url "$RPC_URL" \
             --private-key "0x${PRIVATE_KEY#0x}" \
+            --priority-gas-price "$priority_fee" \
             --broadcast \
             --slow
 
