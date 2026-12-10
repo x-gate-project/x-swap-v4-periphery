@@ -102,12 +102,16 @@ jobs:
         run: |
           # forge estimates the tip from eth_feeHistory, which falls to 1 wei on chains with empty
           # blocks (the sandbox), and the sealer never includes such txs. Use the node's suggestion.
+          # forge's own max fee estimate stays below that tip, so set the max fee too: 2 x base fee + tip.
           priority_fee=$(cast to-dec "$(cast rpc --rpc-url "$RPC_URL" eth_maxPriorityFeePerGas | tr -d '"')")
-          echo "Priority fee: $priority_fee wei"
+          base_fee=$(cast base-fee --rpc-url "$RPC_URL")
+          max_fee=$((2 * base_fee + priority_fee))
+          echo "Priority fee: $priority_fee wei, max fee: $max_fee wei"
           forge script script/DeployPeriphery.s.sol:DeployPeriphery \
             --rpc-url "$RPC_URL" \
             --private-key "0x${PRIVATE_KEY#0x}" \
             --priority-gas-price "$priority_fee" \
+            --with-gas-price "$max_fee" \
             --broadcast \
             --slow
 
